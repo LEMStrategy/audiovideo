@@ -6,25 +6,51 @@ Created on Tue Sep 15 14:55:10 2026
 
 Extract a speaker-labelled transcript with WhisperX.
 """
+# mamba install python==3.11.*
+
+#  LOAD HF TOKEN: on BASH/CMD  mamba activate audiovideo
+# Install if needed
+# pip install -U huggingface_hub
+# Login (paste the new token when prompted)
+# huggingface-cli login
+#  OR
+# hf auth login
 
 import sys
 import subprocess
+import socket
+from pathlib import Path
+import numpy  # noqa: F401  # load MKL OpenMP first
 import gc
 import os
 os.environ["HF_HUB_DISABLE_SYMLINKS_WARNING"] = "1"
 os.environ["KMP_DUPLICATE_LIB_OK"] = "TRUE"
 os.environ["OMP_NUM_THREADS"] = "4"
 os.environ["MKL_NUM_THREADS"] = "4"
-# os.environ["TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD"] = "1"
+os.environ["TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD"] = "1"
 
-import socket
-from pathlib import Path
-import numpy  # noqa: F401  # load MKL OpenMP first
+import platform
+os_name = platform.system()
+  
+if os_name == "Windows":
+    env_root = Path(r"C:\Users\molin\miniforge3\envs\audiovideo")
+    for sub in ["Library\\bin", "Library\\mingw-w64\\bin"]:
+        dll_path = env_root / sub
+        if dll_path.exists():
+            os.add_dll_directory(str(dll_path))
+elif os_name == "Darwin" or os_name == "Linux":
+    pass
 
+
+# Install CUDA 12.1 builds (compatible with your 538.92 driver)
+# pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu124
 import torch
 print("Torch:", torch.__version__)
-# print("Original torch.load:", torch.load)
+print(torch.version.cuda)
+print(torch.cuda.is_available())
 
+
+# mamba install conda-forge::omegaconf
 from omegaconf import ListConfig, DictConfig
 from omegaconf.base import ContainerMetadata
 try:
@@ -88,17 +114,33 @@ except Exception:
         robust_loaded = True
         print("**** ROBUST LOADED ****")
         
-
+# pip install whisperx==3.3.0   
+# mamba install "setuptools>=69" -c conda-forge
+# pip install spacy
+# python -m spacy download en_core_web_sm   
 from inspect import signature
+
+# import sys, types
+# for mod in (
+#     "speechbrain.integrations.nlp",
+#     "speechbrain.integrations.k2_fsa",
+#     "speechbrain.integrations.k2_fsa.k2",):
+#     if mod not in sys.modules:
+#         try:
+#             __import__(mod)
+#         except ImportError:
+#             sys.modules[mod] = types.ModuleType(mod)
+
 import whisperx
 from whisperx.diarize import DiarizationPipeline
+from importlib.metadata import version
+print(whisperx.__file__)
+print("WhisperX:", version("whisperx"))
+print("PyTorch:", version("torch"))
+print("Torchaudio:", version("torchaudio"))
+print("Pyannote:", version("pyannote.audio"))
+print("HuggingFace Hub:", version("huggingface_hub"))
 
-# from importlib.metadata import version
-# print("WhisperX:", version("whisperx"))
-# print("PyTorch:", version("torch"))
-# print("Torchaudio:", version("torchaudio"))
-# print("Pyannote:", version("pyannote.audio"))
-# print("HuggingFace Hub:", version("huggingface_hub"))
 
 # import inspect
 # print(inspect.signature(whisperx.load_align_model))
@@ -170,7 +212,7 @@ def pc_name() -> str:
         or socket.gethostname()
         ).split(".")[0].upper()
 
-
+# pip install ctranslate2
 def _pick_device() -> tuple[str, str]:
     try:
         import torch
@@ -359,7 +401,7 @@ def extract_transcript(
 
     print("---->Extrating Audio")
     audio = whisperx.load_audio(str(path))
-    vad_method="silero"
+    # vad_method="silero"
 
     # print("LOAD_MODEL with modelsize={}, device={}, device_index={}, compute_type={}, vad_method={}, language={}".format(
     #         model_size,
@@ -373,14 +415,16 @@ def extract_transcript(
     
     if model is None:
         print("---->Loading Model")
+    # import whisperx
+        # vad_fp = os.path.join(os.path.dirname(whisperx.__file__), "assets", "pytorch_model.bin")
         model = whisperx.load_model(
-                model_size,
-                device=wx_device,    # "cuda" or "cpu" only
-                device_index=index,  # 0 = Titan if nvidia-smi lists it first        
-                compute_type=compute_type,
-                vad_method=vad_method,
-                language=language,   # skip extra language-detect pass if you know it
-                )
+            model_size,
+            device=wx_device,
+            device_index=index,
+            compute_type=compute_type,
+            language=language,
+            # vad_options={"model_fp": vad_fp},
+            )   
     
     # inner = model.model
     # print(inner)
@@ -487,39 +531,3 @@ if __name__ == "__main__":
         print(data["text"][:50])
         
     
-all_raw = [
-'K:\Boris_iTunes\Movies\Bodas De Sangre\Bodas De Sangre.m4v',
-'K:\Boris_iTunes\Movies\Carmen\Carmen.m4v', 
-'K:\Boris_iTunes\Movies\El Amor Brujo\El Amor Brujo.m4v',
-'K:\Boris_iTunes\Movies\El Bola\El Bola.m4v'  ,
-'K:\Boris_iTunes\Movies\El Extraño Viaje\El Extraño Viaje.m4v'  ,
-'K:\Boris_iTunes\Movies\El Laberinto del Fauno\El Laberinto del Fauno.m4v'  ,
-'K:\Boris_iTunes\Movies\El Niño Es Nuestro\El Niño Es Nuestro.m4v'  ,
-'K:\Boris_iTunes\Movies\El primer amor\El primer amor.m4v'  ,
-'K:\Boris_iTunes\Movies\El Secreto De Sus Ojos (2009)\El Secreto De Sus Ojos (2009).mkv',
-'K:\Boris_iTunes\Movies\El Verdugo\El Verdugo.m4v',
-'K:\Boris_iTunes\Movies\Furtivos\Furtivos.m4v',
-'K:\Boris_iTunes\Movies\La Caza\La Caza.m4v',
-'K:\Boris_iTunes\Movies\La Corte del Faraón\La Corte del Faraón.m4v',
-'K:\Boris_iTunes\Movies\La Lengua de las Mariposas\La Lengua de las Mariposas.m4v',
-'K:\Boris_iTunes\Movies\Los Amantes del Círculo Polar\Los Amantes del Círculo Polar.m4v',
-'K:\Boris_iTunes\Movies\Los Olvidados\Los Olvidados.m4v',
-'K:\Boris_iTunes\Movies\Los Santos Inocentes\Los Santos Inocentes.m4v',
-'K:\Boris_iTunes\Movies\Los Secretos del Corazón\Los Secretos del Corazón.m4v',
-'K:\Boris_iTunes\Movies\Lucia y el Sexo\Lucia y el Sexo.m4v',
-'K:\Boris_iTunes\Movies\Mientras Dure La Guerra\Mientras Dure La Guerra.m4v',
-r'K:\Boris_iTunes\Movies\Nueve Reinas (2000)\Nueve Reinas (2000).mkv',
-'K:\Boris_iTunes\Movies\Pepi Luci Bom\Pepi Luci Bom.m4v',
-'K:\Boris_iTunes\Movies\Permiso Para Pensar\Permiso Para Pensar.m4v',
-'K:\Boris_iTunes\Movies\Placido\Placido.m4v',
-'K:\Boris_iTunes\Movies\Rosaura a las Diez (1958)\Rosaura a las Diez (1958).mp4',
-'K:\Boris_iTunes\Movies\Simon of the Desert\Simon of the Desert.m4v',
-'K:\Boris_iTunes\Movies\Viridiana\Viridiana.m4v']
-
-'K:\Boris_iTunes\Movies\Amantes\Amantes.m4v', 
-'K:\Boris_iTunes\Movies\Atraco a las Tres\\Atraco a las Tres.m4v', 
-'K:\Boris_iTunes\Movies\Bienvenido Mister Marshall\Bienvenido Mister Marshall.m4v', 
-'K:\Boris_iTunes\Movies\Bilbao\Bilbao.m4v',
-'K:\Boris_iTunes\Movies\Ópera Prima\Ópera Prima\Ópera Prima.m4v']
-    
-   
