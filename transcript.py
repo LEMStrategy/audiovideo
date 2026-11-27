@@ -17,6 +17,7 @@ Extract a speaker-labelled transcript with WhisperX.
 # hf auth login
 
 import sys
+print(sys.executable)
 import subprocess
 import socket
 from pathlib import Path
@@ -41,9 +42,18 @@ if os_name == "Windows":
 elif os_name == "Darwin" or os_name == "Linux":
     pass
 
+# # 1. Remove the incompatible stack
+# pip uninstall -y torch torchaudio torchvision torchcodec
 
-# Install CUDA 12.1 builds (compatible with your 538.92 driver)
-# pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu124
+# # 2. Install the exact PyTorch 2.8 + CUDA 12.6 stack
+# pip install torch==2.8.0 torchvision==0.23.0 torchaudio==2.8.0 --index-url https://download.pytorch.org/whl/cu128
+
+# # 3. Force the correct torchcodec and reinstall whisperx without letting it pull newer torch
+# pip install "torchcodec>=0.6.0,<0.8.0"
+# pip install --force-reinstall --no-deps whisperx==3.8.6
+
+# # 4. Make sure the rest of the stack is present and happy
+# pip install speechbrain==1.1.2 pyannote-audio==4.1.1 faster-whisper ctranslate2
 import torch
 print("Torch:", torch.__version__)
 print(torch.version.cuda)
@@ -181,6 +191,62 @@ MAX_LINE_CHARS = 42
 
 model = None
 
+
+# FOR MUSIC VIDEOS
+# pip install demucs
+import demucs.api
+
+def isolate_vocals(
+    audio_path: str | Path,
+    output_dir: str | Path = "separated",
+    model: str = "htdemucs_ft",
+    device: str | None = None,          # None = auto (cuda if available)
+    segment: float | None = None,       # lower if you hit OOM (e.g. 7–10)
+    ) -> Path:
+    """
+    Isolate vocals with Demucs and return the path to the vocals file.
+    Uses the two-stems mode under the hood via the API.
+    """
+    
+    print("Extractting Vocals")
+    gc.collect()
+    torch.cuda.empty_cache()
+    torch.cuda.ipc_collect()
+    
+    audio_path = Path(audio_path).expanduser().resolve()
+    output_dir = Path(output_dir).expanduser().resolve()
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    # htdemucs_ft is the best quality for vocals; htdemucs is faster
+    separator = demucs.api.Separator(
+        model=model,
+        device=device,
+        segment=segment,
+        shifts=1,               # increase for slightly better quality (slower)
+        overlap=0.25,
+        split=True,
+        progress=True,
+    )
+
+    # This returns (original_waveform, dict_of_stems)
+    _, stems = separator.separate_audio_file(str(audio_path))
+
+    # For two-stems models the keys are usually "vocals" and "no_vocals"
+    # (or "other" depending on model). We force two-stems behavior by saving only vocals.
+    vocals = stems.get("vocals")
+    if vocals is None:
+        # Fallback only if the key is missing
+        vocals = next(iter(stems.values()))
+    vocals_path = output_dir / f"{audio_path.stem}_vocals.wav"
+    
+    demucs.api.save_audio(
+        vocals,
+        str(vocals_path),
+        samplerate=separator.samplerate,
+        clip="rescale",         # safer against clipping
+    )
+    return vocals_path
+
 def media_files(path: str | Path, extensions: Sequence[str]) -> list[Path]:
     """Return files under *path* whose suffix is in *extensions*.
 
@@ -212,7 +278,11 @@ def pc_name() -> str:
         or socket.gethostname()
         ).split(".")[0].upper()
 
-# pip install ctranslate2
+# pip install ctranslate2 flair 
+#  MATCH TORCH CUDA VERSION NUMBER
+# pip install k2==1.24.4.dev20260625+cuda12.8.torch2.8.0 -f https://k2-fsa.github.io/k2/cuda.html
+# MATCH CUDA VERSION
+# pip install "numba-cuda[cu13]"
 def _pick_device() -> tuple[str, str]:
     try:
         import torch
@@ -363,6 +433,7 @@ def extract_transcript(
     language: str | None = None,
     save: bool = True,
     num_speakers: int | None = None,
+    music_video: bool = False,
     batch_size: int = 16,
     save_srt: bool = False
                         ) -> dict:
@@ -394,24 +465,25 @@ def extract_transcript(
         wx_device = "cpu"
         index = 0
         batch_size = 4
+    
+    # EXTRACT VOCALS FROM MUSIC VIDEO
+    if music_video:
+        vocals_path = isolate_vocals(
+            audio_path=path,
+            output_dir=path.parent,
+            model= "htdemucs",  #"htdemucs_ft",
+            device=device, # None = auto (cuda if available)
+            segment= 7.0, # lower if you hit OOM (e.g. 7–10)
+            ) 
+        path = vocals_path
         
+    
     hf_token = os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN")
     params = signature(DiarizationPipeline.__init__).parameters
     # print("diarize args", list(params))
 
     print("---->Extrating Audio")
     audio = whisperx.load_audio(str(path))
-    # vad_method="silero"
-
-    # print("LOAD_MODEL with modelsize={}, device={}, device_index={}, compute_type={}, vad_method={}, language={}".format(
-    #         model_size,
-    #         wx_device,
-    #         index,
-    #         compute_type,
-    #         vad_method,
-    #         language
-    #         )
-    #     )
     
     if model is None:
         print("---->Loading Model")
@@ -430,7 +502,11 @@ def extract_transcript(
     # print(inner)
     # print(getattr(inner, "model", inner))
     print("---->Transcribing")
-    asr = model.transcribe(audio, batch_size=batch_size, language=language)
+    asr = model.transcribe(audio, 
+                           batch_size=batch_size, 
+                           language=language,
+                           chunk_size=8,
+                           )
     if language is None:
         detected_language = asr.get("language") or "en"
     else:
@@ -469,7 +545,7 @@ def extract_transcript(
     if num_speakers is not None:
         diarize_segments = diarize_model(audio, num_speakers=num_speakers)
     else:
-        diarize_segments = diarize_model(audio)
+        diarize_segments = diarize_model(audio,  min_speakers=1)
         
     print("---->Assigning Speakers")
     asr = whisperx.assign_word_speakers(diarize_segments, asr)
@@ -489,9 +565,16 @@ def extract_transcript(
     
     if save:
         if save_srt:
-            out = path.with_suffix("{}.srt".format("."+detected_language if (detected_language is not None) else ""))
-            cues = segments_to_dialogue_cues(result["segments"])
-            write_dialogue_srt(cues,out, min_duration=1.0, hold_after=1.5)
+            from whisperx.SubtitlesProcessor import SubtitlesProcessor
+            out = path.with_suffix(f".{detected_language}.srt" if detected_language else ".srt")
+            processor = SubtitlesProcessor(
+                segments=segments,
+                lang=detected_language or "en",
+                max_line_length=42,              # standard Netflix/YouTube
+                min_char_length_splitter=25,
+                )
+            processor.save(str(out), advanced_splitting=True)
+            print(f"---->Saved SRT to {out}")
         else:
             out = path.with_suffix(".txt")
             out.write_text(text, encoding="utf-8")
@@ -506,6 +589,9 @@ if __name__ == "__main__":
     response = input("Write Transcript in SRT (y/n): ")
     if response=='y' or response=='Y'  :
         save_srt = True
+    response = input("Is this a MUSIC Video (y/n): ")
+    if response=='y' or response=='Y'  :
+        music_video = True
     response = input("Language [1=eng, 2=spa, enter=autodetect]: ")
     if response=='1':
         language = 'en'
@@ -521,6 +607,7 @@ if __name__ == "__main__":
                                   language=language,
                                   save= True,
                                   num_speakers = None,
+                                  music_video=music_video,
                                   batch_size = 16,
                                   save_srt=save_srt)
         gc.collect()
