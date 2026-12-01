@@ -58,6 +58,8 @@ import torch
 print("Torch:", torch.__version__)
 print(torch.version.cuda)
 print(torch.cuda.is_available())
+torch.backends.cuda.matmul.allow_tf32 = True
+torch.backends.cudnn.allow_tf32 = True
 
 
 # mamba install conda-forge::omegaconf
@@ -434,7 +436,7 @@ def extract_transcript(
     save: bool = True,
     num_speakers: int | None = None,
     music_video: bool = False,
-    batch_size: int = 16,
+    batch_size: int = 4,
     save_srt: bool = False
                         ) -> dict:
     
@@ -473,7 +475,7 @@ def extract_transcript(
             output_dir=path.parent,
             model= "htdemucs",  #"htdemucs_ft",
             device=device, # None = auto (cuda if available)
-            segment= 7.0, # lower if you hit OOM (e.g. 7–10)
+            segment= 5.0, # lower if you hit OOM (e.g. 7–10)
             ) 
         path = vocals_path
         
@@ -484,7 +486,12 @@ def extract_transcript(
 
     print("---->Extrating Audio")
     audio = whisperx.load_audio(str(path))
-    
+    #
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+        torch.cuda.ipc_collect()
+    #
     if model is None:
         print("---->Loading Model")
     # import whisperx
@@ -507,6 +514,12 @@ def extract_transcript(
                            language=language,
                            chunk_size=8,
                            )
+    #
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+        torch.cuda.ipc_collect()
+    #
     if language is None:
         detected_language = asr.get("language") or "en"
     else:
@@ -525,7 +538,12 @@ def extract_transcript(
         wx_device,
         return_char_alignments=False,
         )
-    
+    #
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+        torch.cuda.ipc_collect()
+    #
     print("---->Diarinzing")
     diarize_kwargs = {"device": wx_device}  # "cuda" is fine here (PyTorch path)
     if hf_token:
@@ -540,8 +558,12 @@ def extract_transcript(
         if hf_token:
             diarize_kwargs["use_auth_token"] = hf_token  # older whisperx
         diarize_model = DiarizationPipeline(**diarize_kwargs)
-    torch.backends.cuda.matmul.allow_tf32 = True
-    torch.backends.cudnn.allow_tf32 = True
+    #
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+        torch.cuda.ipc_collect()
+    #
     if num_speakers is not None:
         diarize_segments = diarize_model(audio, num_speakers=num_speakers)
     else:
@@ -549,9 +571,20 @@ def extract_transcript(
         
     print("---->Assigning Speakers")
     asr = whisperx.assign_word_speakers(diarize_segments, asr)
+    #
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+        torch.cuda.ipc_collect()
+    #
     segments = asr.get("segments") or []
     text = _format_transcript(segments)
-
+    #
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+        torch.cuda.ipc_collect()
+    #
     result = {
         "pc": host,
         "model": model_size,
@@ -592,6 +625,8 @@ if __name__ == "__main__":
     response = input("Is this a MUSIC Video (y/n): ")
     if response=='y' or response=='Y'  :
         music_video = True
+    else:
+        music_video = False
     response = input("Language [1=eng, 2=spa, enter=autodetect]: ")
     if response=='1':
         language = 'en'
@@ -608,7 +643,7 @@ if __name__ == "__main__":
                                   save= True,
                                   num_speakers = None,
                                   music_video=music_video,
-                                  batch_size = 16,
+                                  batch_size = 8,
                                   save_srt=save_srt)
         gc.collect()
         torch.cuda.empty_cache()
