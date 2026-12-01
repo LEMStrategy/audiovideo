@@ -30,6 +30,31 @@ os.environ["OMP_NUM_THREADS"] = "4"
 os.environ["MKL_NUM_THREADS"] = "4"
 os.environ["TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD"] = "1"
 
+# mamba install srt
+from datetime import timedelta
+import srt
+MIN_DURATION = timedelta(seconds=1.0)
+MIN_GAP = timedelta(milliseconds=50)  # keep at least this much gap before the next cue
+
+def enforce_min_duration(srt_path, out_path):
+    with open(srt_path, "r", encoding="utf-8") as f:
+        subs = list(srt.parse(f.read()))
+
+    for i, sub in enumerate(subs):
+        duration = sub.end - sub.start
+        if duration < MIN_DURATION:
+            if i + 1 < len(subs):
+                available = subs[i + 1].start - sub.end - MIN_GAP
+                if available > timedelta(0):
+                    extend = min(MIN_DURATION - duration, available)
+                    sub.end += extend
+            else:
+                sub.end += MIN_DURATION - duration
+
+    with open(out_path, "w", encoding="utf-8") as f:
+        f.write(srt.compose(subs))
+    return
+
 import platform
 os_name = platform.system()
   
@@ -211,9 +236,12 @@ def isolate_vocals(
     """
     
     print("Extractting Vocals")
+    #
     gc.collect()
-    torch.cuda.empty_cache()
-    torch.cuda.ipc_collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+        torch.cuda.ipc_collect()
+    #
     
     audio_path = Path(audio_path).expanduser().resolve()
     output_dir = Path(output_dir).expanduser().resolve()
@@ -229,9 +257,18 @@ def isolate_vocals(
         split=True,
         progress=True,
     )
+    print("----> Separator Instantiated...")
 
     # This returns (original_waveform, dict_of_stems)
     _, stems = separator.separate_audio_file(str(audio_path))
+    print("----> Separator Separated...")
+    #
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+        torch.cuda.ipc_collect()
+    #
+    print("----> Stems Done...")
 
     # For two-stems models the keys are usually "vocals" and "no_vocals"
     # (or "other" depending on model). We force two-stems behavior by saving only vocals.
@@ -240,13 +277,19 @@ def isolate_vocals(
         # Fallback only if the key is missing
         vocals = next(iter(stems.values()))
     vocals_path = output_dir / f"{audio_path.stem}_vocals.wav"
-    
+    print("----> Saving Vocals")
     demucs.api.save_audio(
         vocals,
         str(vocals_path),
         samplerate=separator.samplerate,
         clip="rescale",         # safer against clipping
     )
+    #
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+        torch.cuda.ipc_collect()
+    #
     return vocals_path
 
 def media_files(path: str | Path, extensions: Sequence[str]) -> list[Path]:
@@ -484,7 +527,7 @@ def extract_transcript(
     params = signature(DiarizationPipeline.__init__).parameters
     # print("diarize args", list(params))
 
-    print("---->Extrating Audio")
+    print("---->Loading Audio")
     audio = whisperx.load_audio(str(path))
     #
     gc.collect()
@@ -570,6 +613,12 @@ def extract_transcript(
         diarize_segments = diarize_model(audio,  min_speakers=1)
         
     print("---->Assigning Speakers")
+    #
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+        torch.cuda.ipc_collect()
+    #
     asr = whisperx.assign_word_speakers(diarize_segments, asr)
     #
     gc.collect()
@@ -599,6 +648,7 @@ def extract_transcript(
     if save:
         if save_srt:
             from whisperx.SubtitlesProcessor import SubtitlesProcessor
+            temp_file = path.with_suffix(f"_TEMP.srt") 
             out = path.with_suffix(f".{detected_language}.srt" if detected_language else ".srt")
             processor = SubtitlesProcessor(
                 segments=segments,
@@ -606,13 +656,14 @@ def extract_transcript(
                 max_line_length=42,              # standard Netflix/YouTube
                 min_char_length_splitter=25,
                 )
-            processor.save(str(out), advanced_splitting=True)
-            print(f"---->Saved SRT to {out}")
+            processor.save(str(temp_file), advanced_splitting=True)
+            enforce_min_duration(srt_path=temp_file, out_path=out)
+            print(f"---->Saved SRT Transcript to {out}") 
         else:
             out = path.with_suffix(".txt")
             out.write_text(text, encoding="utf-8")
             result["output_path"] = str(out)
-        print(f"---->Saved to={out}")
+        print(f"---->Transcript Saved to={out}")
 
     return result
 
@@ -643,7 +694,7 @@ if __name__ == "__main__":
                                   save= True,
                                   num_speakers = None,
                                   music_video=music_video,
-                                  batch_size = 8,
+                                  batch_size = 4,
                                   save_srt=save_srt)
         gc.collect()
         torch.cuda.empty_cache()
