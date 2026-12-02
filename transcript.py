@@ -36,17 +36,17 @@ import srt
 MIN_DURATION = timedelta(seconds=1.0)
 MIN_GAP = timedelta(milliseconds=50)  # keep at least this much gap before the next cue
 
-def enforce_min_duration(srt_path, out_path):
+def enforce_min_duration(srt_path: str, out_path: str) -> None:
     with open(srt_path, "r", encoding="utf-8") as f:
-        subs = list(srt.parse(f.read()))
+        subs: list[srt.Subtitle] = list(srt.parse(f.read()))
 
     for i, sub in enumerate(subs):
-        duration = sub.end - sub.start
-        if duration < MIN_DURATION:
+        duration: timedelta = sub.end - sub.start  # timedelta - timedelta = timedelta
+        if duration < MIN_DURATION:  # timedelta < timedelta ✓
             if i + 1 < len(subs):
-                available = subs[i + 1].start - sub.end - MIN_GAP
+                available: timedelta = subs[i + 1].start - sub.end - MIN_GAP
                 if available > timedelta(0):
-                    extend = min(MIN_DURATION - duration, available)
+                    extend: timedelta = min(MIN_DURATION - duration, available)
                     sub.end += extend
             else:
                 sub.end += MIN_DURATION - duration
@@ -647,17 +647,22 @@ def extract_transcript(
     
     if save:
         if save_srt:
-            from whisperx.SubtitlesProcessor import SubtitlesProcessor
-            temp_file = path.with_suffix(f"_TEMP.srt") 
             out = path.with_suffix(f".{detected_language}.srt" if detected_language else ".srt")
-            processor = SubtitlesProcessor(
-                segments=segments,
-                lang=detected_language or "en",
-                max_line_length=42,              # standard Netflix/YouTube
-                min_char_length_splitter=25,
-                )
-            processor.save(str(temp_file), advanced_splitting=True)
-            enforce_min_duration(srt_path=temp_file, out_path=out)
+            # out = path.with_suffix("{}.srt".format("."+detected_language if (detected_language is not None) else ""))
+            cues = segments_to_dialogue_cues(result["segments"])
+            write_dialogue_srt(cues,out, min_duration=1.0, hold_after=1.5)
+            #
+            # from whisperx.SubtitlesProcessor import SubtitlesProcessor
+            # temp_file = path.with_suffix(".TEMP.srt") 
+            # processor = SubtitlesProcessor(
+            #     segments=segments,
+            #     lang=detected_language or "en",
+            #     max_line_length=42,              # standard Netflix/YouTube
+            #     min_char_length_splitter=25,
+            #     )
+            # processor.save(str(temp_file), advanced_splitting=True)
+            # enforce_min_duration(srt_path=temp_file, out_path=out)
+            # temp_file.unlink(missing_ok=True)
             print(f"---->Saved SRT Transcript to {out}") 
         else:
             out = path.with_suffix(".txt")
